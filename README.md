@@ -47,3 +47,25 @@ Use `API_URL=http://host:port pnpm dev` if the backend runs elsewhere.
 | GET | `/api/stats` | Document count, vocabulary size, barrels, categories |
 
 Errors are JSON `{"error": "..."}` with status 400 (bad input), 404 or 500.
+
+## How search works
+
+1. The query is tokenized exactly like the documents and each word is looked up in the lexicon.
+2. Posting lists are read from the barrels, so only the parts of the index a query needs are loaded.
+3. Results must contain every query word; if none does, documents with any of the words are shown and flagged as partial.
+4. Ranking is BM25 with field weights (title 3, authors 2, categories 2, abstract 1), a bonus when a word appears in the first ten abstract words, and a small bonus for newer papers.
+5. Semantic search also matches other forms of each word that exist in the lexicon (for example *preference* and *preferences*).
+
+Uploaded documents are appended to `added_documents.jsonl` in the index folder and indexed in
+memory, so they are searchable immediately and still there after a restart.
+
+## Tests
+
+```bash
+cd backend && python -m unittest discover -s tests -v    # 43 tests: indexing, barrels, engine, API
+npx tsc --noEmit && pnpm build                           # type-check and bundle the web app
+```
+
+## Team
+
+Muhammad Hamza, Muhammad Rayyan Bilal and Muhammad Asfand Khan, section SE16-B.
