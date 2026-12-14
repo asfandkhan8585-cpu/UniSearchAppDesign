@@ -575,7 +575,8 @@ export function AboutPage() {
             Queries are tokenized like the documents, looked up in the lexicon and answered from
             the barrels of the inverted index. Results must contain every query word and are ranked
             with field-weighted BM25 plus small bonuses for early and recent matches. Semantic
-            search also matches other forms of each word found in the lexicon.
+            search also matches other forms of each word and words close in meaning to the query,
+            found with pre-trained GloVe word vectors.
           </p>
         </section>
       </div>
