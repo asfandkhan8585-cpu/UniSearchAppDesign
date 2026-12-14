@@ -80,10 +80,16 @@ class SearchEngineTests(unittest.TestCase):
         self.assertIn("preferences", semantic["terms"])
         self.assertGreaterEqual(semantic["total"], plain["total"])
 
-    def test_suggestions_complete_the_last_word(self):
-        suggestions = self.engine.suggest("social vot")
-        self.assertIn("social voting", suggestions)
-        self.assertEqual(self.engine.suggest("social "), [])
+    def test_suggestions_complete_words_and_phrases_from_the_papers(self):
+        self.assertIn("social voting", self.engine.suggest("social vot"))
+        phrases = self.engine.suggest("Derived coiso")              # a real paper title
+        self.assertIn("derived coisotropic structures", phrases)
+        self.assertTrue(all(p.startswith("derived coisotropic") for p in phrases))
+        after_space = self.engine.suggest("coisotropic structures on ")   # next words
+        self.assertIn("coisotropic structures on morphisms", after_space)
+        self.assertTrue(all(p.startswith("social v") for p in self.engine.suggest("social v")))
+        self.assertEqual(self.engine.suggest("zzqx"), [])
+        self.assertEqual(self.engine.suggest("   "), [])
 
     def test_subject_mapping(self):
         self.assertEqual(subject_of("cs.GT econ.TH"), "Computer Science")

@@ -26,6 +26,7 @@ import re
 import threading
 import time
 from bisect import bisect_left
+from collections import Counter
 from datetime import date
 
 from . import config
@@ -34,7 +35,7 @@ from .corpus import DocStoreReader, Document, clean_text, date_ordinal
 from .forward_index import analyze_document
 from .inverted_index import InvertedIndexReader
 from .lexicon import Lexicon
-from .tokenizer import tokenize
+from .tokenizer import _fold as fold, tokenize
 
 ADDED_FILE = "added_documents.jsonl"
 K1, B = 1.2, 0.75
@@ -45,6 +46,9 @@ VARIANT_WEIGHT = 0.6                         # semantic variants count a bit les
 MAX_VARIANTS = 3
 MAX_QUERY_WORDS = 20
 PAGE_SIZE = 10
+PHRASE_CONTEXT = 3                           # suggestions follow the last 3 typed words
+PHRASE_WORDS = 3                             # and add at most 3 words
+SUGGEST_DOCS = 200                           # documents read per suggestion request
 
 # arXiv archive (first part of the primary category) -> subject shown as "category" in the UI.
 # Everything not listed (hep-th, cond-mat, astro-ph, quant-ph, ...) is physics.
@@ -54,6 +58,9 @@ CATEGORIES = ["Computer Science", "Mathematics", "Physics", "Statistics",
               "Engineering", "Economics", "Biology", "Finance"]
 _SUFFIXES = ("ations", "ation", "ings", "ing", "ies", "ied", "ers", "er", "es", "ed", "ly", "s")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}$")
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_SENTENCE_RE = re.compile(r"[.;:!?()\[\]]\s")     # phrases never cross these
+_WEAK_ENDINGS = set("a an and are as at be by for from in is of on or that the this to we with".split())
 
 
 def subject_of(categories: str) -> str:
@@ -302,25 +309,70 @@ class SearchEngine:
         }
 
     # ------------------------------------------------------------ suggestions
-    def suggest(self, text: str, limit: int = 5) -> list:
-        """Complete the last word of ``text`` from the lexicon, most frequent words first
-        (ids are given in order of first appearance, so low ids are the common words)."""
-        tokens = tokenize(text)
-        if not tokens or text.endswith(" "):
+    def _complete_word(self, prefix: str, limit: int) -> list:
+        """Lexicon words starting with ``prefix``, most frequent first (ids are given in order
+        of first appearance, so low ids are the common words). Caller holds the lock."""
+        if self._sorted_words is None:
+            self._sorted_words = sorted(w for w in self.lexicon.id_to_word if "." not in w)
+        words = self._sorted_words
+        i, found = bisect_left(words, prefix), []
+        while i < len(words) and words[i].startswith(prefix) and len(found) < 500:
+            found.append(words[i])
+            i += 1
+        found.sort(key=self.lexicon.get)
+        return found[:limit]
+
+    def _doc_ids(self, word: str) -> set:
+        wid = self.lexicon.get(word)
+        return {p[0] for p in self._postings(wid)} if wid is not None else set()
+
+    def _doc_text(self, doc_id: int) -> str:
+        rec = self.docs.get(doc_id) if doc_id < self.n_base else self._added[doc_id - self.n_base]
+        return f"{rec['title']}. {rec['abstract']}"
+
+    def suggest(self, text: str, limit: int = 8) -> list:
+        """Google-style completions taken from the text of the papers.
+
+        The unfinished last word is completed and the phrase is extended with the words that
+        follow it most often in titles and abstracts: "machine le" -> "machine learning",
+        "machine learning models". After a space the next words are suggested instead
+        ("machine " -> "machine learning"). Only the last few typed words have to appear in
+        this order, and only a sample of matching documents is read, so it stays fast.
+        """
+        # The word still being typed may be a single letter, which tokenize() would drop.
+        pieces = _WORD_RE.findall(fold(text))
+        partial = pieces[-1] if pieces and not text[-1:].isspace() else ""
+        tokens = tokenize(" ".join(pieces[:-1] if partial else pieces))
+        if not tokens and not partial:
             return []
-        head, last = " ".join(tokens[:-1]), tokens[-1]
+        context = tokens[-PHRASE_CONTEXT:]
+        typed = " ".join(tokens)
         with self._lock:
-            if self._sorted_words is None:
-                self._sorted_words = sorted(w for w in self.lexicon.id_to_word if "." not in w)
-            words = self._sorted_words
-            i = bisect_left(words, last)
-            found = []
-            while i < len(words) and words[i].startswith(last) and len(found) < 500:
-                if words[i] != last:
-                    found.append(words[i])
-                i += 1
-            found.sort(key=self.lexicon.get)
-        return [f"{head} {w}".strip() for w in found[:limit]]
+            words = self._complete_word(partial, 5) if partial else []
+            if partial and not words:
+                return []
+            # documents that contain every context word and (one completion of) the partial word
+            docs = set.intersection(*[self._doc_ids(w) for w in context]) if context else None
+            if words:
+                found = set().union(*[self._doc_ids(w) for w in words])
+                docs = found if docs is None else docs & found
+            docs = sorted(docs or ())
+            sample = docs[::max(1, len(docs) // SUGGEST_DOCS)][:SUGGEST_DOCS]   # spread over the corpus
+
+            counts, k = Counter(), len(context)
+            for doc_id in sample:
+                for sentence in _SENTENCE_RE.split(self._doc_text(doc_id)):
+                    toks = tokenize(sentence)
+                    for i in range(len(toks) - k):
+                        if toks[i:i + k] == context and toks[i + k].startswith(partial):
+                            for n in range(1, min(PHRASE_WORDS, len(toks) - i - k) + 1):
+                                phrase = toks[i + k:i + k + n]
+                                if phrase[-1] not in _WEAK_ENDINGS:   # "learning of" is not useful
+                                    counts[" ".join(phrase)] += 1
+        # most frequent first; on ties the shorter phrase wins
+        ranked = sorted(counts, key=lambda p: (-counts[p], len(p)))
+        ranked += [w for w in words if w not in counts]                 # plain word completions last
+        return [f"{typed} {p}".strip() for p in ranked[:limit]]
 
     def stats(self) -> dict:
         with self._lock:

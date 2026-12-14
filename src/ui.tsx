@@ -137,17 +137,17 @@ export function SearchBar({
   const { recent, remember } = useWorkspace();
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const normalized = input.trim().toLowerCase();
+  // Matching recent searches first, then phrase completions from the papers (already
+  // matched by the server, so they are not filtered again here).
   const matches = normalized
-    ? [...new Set([...recent, ...suggestions])]
-        .filter(
-          (item) => item.toLowerCase() !== normalized && item.toLowerCase().includes(normalized),
-        )
-        .sort(
-          (a, b) =>
-            Number(b.toLowerCase().startsWith(normalized)) -
-            Number(a.toLowerCase().startsWith(normalized)),
-        )
-        .slice(0, 5)
+    ? [
+        ...new Set([
+          ...recent.filter((item) => item.toLowerCase().startsWith(normalized)),
+          ...suggestions,
+        ]),
+      ]
+        .filter((item) => item.toLowerCase() !== normalized)
+        .slice(0, 8)
     : [];
   const expanded = open && matches.length > 0;
 
@@ -277,7 +277,8 @@ export function SearchBar({
         {expanded && (
           <ul className="autocomplete" role="listbox" id={id} aria-label="Search suggestions">
             {matches.map((item, index) => {
-              const start = item.toLowerCase().indexOf(normalized);
+              // bold the part the user has not typed yet, like most search engines
+              const typed = item.toLowerCase().startsWith(normalized) ? normalized.length : 0;
               return (
                 <li
                   key={item}
@@ -291,9 +292,8 @@ export function SearchBar({
                 >
                   <Search size={16} />
                   <span>
-                    {item.slice(0, start)}
-                    <strong>{item.slice(start, start + normalized.length)}</strong>
-                    {item.slice(start + normalized.length)}
+                    {item.slice(0, typed)}
+                    <strong>{item.slice(typed)}</strong>
                   </span>
                   {index === active && <kbd aria-hidden="true">↵</kbd>}
                 </li>
