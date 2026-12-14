@@ -30,9 +30,16 @@ the server at it:
 
 ```bash
 cd backend
-python -m indexer.build_index --input data/arxiv_subset_75k.jsonl --out index_data
+python -m indexer.build_index --input data/arxiv_subset_75k.jsonl --out index_data --glove embeddings/glove.6B.zip
 python -m indexer.server --index-dir index_data
 ```
+
+`--glove` adds word vectors for semantic search. Download
+[glove.6B.zip](https://huggingface.co/stanfordnlp/glove/resolve/main/glove.6B.zip) (about 820 MB,
+also on the [Stanford GloVe page](https://nlp.stanford.edu/projects/glove/)) into `backend/embeddings/`
+first; the folder is ignored by Git. Without `--glove` everything works, and semantic search only
+matches other forms of each word. For an index that is already built:
+`python -m indexer.embeddings --glove embeddings/glove.6B.zip --index-dir index_data`.
 
 Use `API_URL=http://host:port pnpm dev` if the backend runs elsewhere.
 
@@ -54,7 +61,11 @@ Errors are JSON `{"error": "..."}` with status 400 (bad input), 404 or 500.
 2. Posting lists are read from the barrels, so only the parts of the index a query needs are loaded.
 3. Results must contain every query word; if none does, documents with any of the words are shown and flagged as partial.
 4. Ranking is BM25 with field weights (title 3, authors 2, categories 2, abstract 1), a bonus when a word appears in the first ten abstract words, and a small bonus for newer papers.
-5. Semantic search also matches other forms of each word that exist in the lexicon (for example *preference* and *preferences*).
+5. Semantic search also matches other forms of each word that exist in the lexicon (for example *preference* and *preferences*)
+   and, when the index was built with `--glove`, up to 8 words close in meaning to the whole query according to pre-trained
+   GloVe vectors (*tumour detection* → *tumor*, *malignant*, *lesion*). Each related word counts as the query word it is most
+   similar to, at 0.5 × its similarity, so papers using the exact words still rank first. On the 75,000-paper index,
+   *tumour detection* finds 2 papers without semantic search and 138 with it; *car crash* finds 2 and 65.
 
 Uploaded documents are appended to `added_documents.jsonl` in the index folder and indexed in
 memory, so they are searchable immediately and still there after a restart.
@@ -62,7 +73,7 @@ memory, so they are searchable immediately and still there after a restart.
 ## Tests
 
 ```bash
-cd backend && python -m unittest discover -s tests -v    # 43 tests: indexing, barrels, engine, API
+cd backend && python -m unittest discover -s tests -v    # 46 tests: indexing, barrels, engine, semantic search, API
 npx tsc --noEmit && pnpm build                           # type-check and bundle the web app
 ```
 
