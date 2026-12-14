@@ -91,6 +91,11 @@ class SearchEngineTests(unittest.TestCase):
         self.assertEqual(self.engine.suggest("zzqx"), [])
         self.assertEqual(self.engine.suggest("   "), [])
 
+    def test_only_real_arxiv_ids_get_a_link(self):
+        urls = {self.engine.docs.get(d)["id"]: self.engine.document(d)["url"] for d in range(self.engine.n_base)}
+        self.assertEqual(urls["2106.11502"], "https://arxiv.org/abs/2106.11502")
+        self.assertEqual(urls["synthetic-0003"], "")
+
     def test_subject_mapping(self):
         self.assertEqual(subject_of("cs.GT econ.TH"), "Computer Science")
         self.assertEqual(subject_of("hep-th"), "Physics")

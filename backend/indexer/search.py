@@ -58,6 +58,9 @@ CATEGORIES = ["Computer Science", "Mathematics", "Physics", "Statistics",
               "Engineering", "Economics", "Biology", "Finance"]
 _SUFFIXES = ("ations", "ation", "ings", "ing", "ies", "ied", "ers", "er", "es", "ed", "ly", "s")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}$")
+# Real arXiv ids: "2106.11502", "2106.11502v2" or old style "hep-th/9901001", "math.AG/0601001".
+# Anything else (e.g. the generated "synthetic-0003" sample papers) gets no arxiv.org link.
+_ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5}|[a-z-]+(\.[A-Z]{2})?/\d{7})(v\d+)?$")
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _SENTENCE_RE = re.compile(r"[.;:!?()\[\]]\s")     # phrases never cross these
 _WEAK_ENDINGS = set("a an and are as at be by for from in is of on or that the this to we with".split())
@@ -175,7 +178,7 @@ class SearchEngine:
                 "date": rec.get("update_date", ""),
                 "source": rec.get("source") or "arXiv",
                 "path": f"uploads/{doc_id}" if not arxiv_id else f"abs/{arxiv_id}",
-                "url": f"https://arxiv.org/abs/{arxiv_id}" if arxiv_id else "",
+                "url": f"https://arxiv.org/abs/{arxiv_id}" if _ARXIV_ID_RE.match(arxiv_id) else "",
             }
 
     def add(self, items) -> list:
