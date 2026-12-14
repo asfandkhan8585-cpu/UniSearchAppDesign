@@ -1,0 +1,368 @@
+import {
+  Award,
+  BookOpen,
+  Check,
+  ChevronDown,
+  FlaskConical,
+  GraduationCap,
+  Info,
+  Newspaper,
+  Search,
+  Users,
+  X,
+} from "lucide-react";
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import { Link, useNavigate } from "react-router";
+import { searchLink, suggestions } from "./search-data";
+import type { Category, UniversityDocument } from "./search-data";
+
+export const categoryIcons = {
+  Research: FlaskConical,
+  Courses: BookOpen,
+  Admissions: GraduationCap,
+  Faculty: Users,
+  Scholarships: Award,
+  News: Newspaper,
+};
+
+type Workspace = {
+  documents: UniversityDocument[];
+  recent: string[];
+  clearRecent: () => void;
+  remember: (query: string) => void;
+  semantic: boolean;
+  setSemantic: (value: boolean) => void;
+  indexDocuments: (documents: UniversityDocument[]) => void;
+};
+
+export const WorkspaceContext = createContext<Workspace | null>(null);
+
+export function useWorkspace() {
+  const workspace = useContext(WorkspaceContext);
+  if (!workspace) throw new Error("Search workspace is not available.");
+  return workspace;
+}
+
+export function Brand({ small = false }: { small?: boolean }) {
+  return (
+    <Link className={`brand ${small ? "brand-small" : ""}`} to="/" aria-label="UniSearch home">
+      <span className="brand-mark">
+        <GraduationCap size={21} strokeWidth={1.75} />
+      </span>
+      <span>
+        Uni<span className="brand-accent">Search</span>
+      </span>
+    </Link>
+  );
+}
+
+export function SemanticToggle({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="semantic-control">
+      <button
+        className="switch-label"
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-describedby={id}
+        onClick={() => onChange(!checked)}
+      >
+        <span className="switch-track">
+          <span />
+        </span>
+        Semantic search
+      </button>
+      <span className="tooltip-anchor">
+        <button
+          type="button"
+          aria-label="About semantic search"
+          aria-describedby={id}
+          className="info-button"
+        >
+          <Info size={15} />
+        </button>
+        <span className="tooltip" role="tooltip" id={id}>
+          Finds results with similar meaning, not just exact words
+        </span>
+      </span>
+    </div>
+  );
+}
+
+export function SearchBar({
+  initial = "",
+  category = "",
+  compact = false,
+  semantic,
+  onSemanticChange,
+}: {
+  initial?: string;
+  category?: string;
+  compact?: boolean;
+  semantic: boolean;
+  onSemanticChange: (checked: boolean) => void;
+}) {
+  const [input, setInput] = useState(initial);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const ref = useRef<HTMLInputElement>(null);
+  const id = useId();
+  const navigate = useNavigate();
+  const { recent, remember } = useWorkspace();
+  const normalized = input.trim().toLowerCase();
+  const matches = normalized
+    ? [...new Set([...suggestions, ...recent])]
+        .filter(
+          (item) => item.toLowerCase() !== normalized && item.toLowerCase().includes(normalized),
+        )
+        .sort(
+          (a, b) =>
+            Number(b.toLowerCase().startsWith(normalized)) -
+            Number(a.toLowerCase().startsWith(normalized)),
+        )
+        .slice(0, 5)
+    : [];
+  const expanded = open && matches.length > 0;
+
+  useEffect(() => {
+    function focusSearch(event: globalThis.KeyboardEvent) {
+      if (
+        event.key !== "/" ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        (event.target instanceof HTMLElement &&
+          (event.target.closest("input, textarea, select") || event.target.isContentEditable))
+      )
+        return;
+      event.preventDefault();
+      ref.current?.focus();
+    }
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, []);
+
+  function submit(query: string) {
+    const value = query.trim();
+    setInput(value);
+    setOpen(false);
+    if (value) remember(value);
+    navigate(searchLink(value, "", semantic));
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+    } else if (matches.length && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      setOpen(true);
+      setActive(
+        expanded
+          ? (active + (event.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length
+          : 0,
+      );
+    } else if (event.key === "Enter" && expanded) {
+      event.preventDefault();
+      submit(matches[active] ?? input);
+    }
+  }
+
+  function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!input.trim() && category) {
+      setOpen(false);
+      return;
+    }
+    submit(input);
+  }
+
+  return (
+    <form
+      role="search"
+      className={`search-form ${compact ? "search-compact" : ""}`}
+      onSubmit={onSubmit}
+    >
+      <div className="search-field-wrap">
+        <div className="search-field">
+          <Search className="search-glyph" size={22} />
+          <input
+            ref={ref}
+            type="text"
+            role="combobox"
+            aria-label="Search university documents"
+            aria-autocomplete="list"
+            aria-expanded={expanded}
+            aria-controls={expanded ? id : undefined}
+            aria-activedescendant={expanded ? `${id}-${active}` : undefined}
+            autoComplete="off"
+            value={input}
+            onKeyDown={onKeyDown}
+            onFocus={() => {
+              setOpen(true);
+              setActive(0);
+            }}
+            onBlur={() => setOpen(false)}
+            onChange={(event) => {
+              setInput(event.target.value);
+              setOpen(true);
+              setActive(0);
+            }}
+            placeholder={
+              compact
+                ? "Search university documents…"
+                : "Search courses, papers, faculty, and more…"
+            }
+          />
+          {input && (
+            <button
+              type="button"
+              className="icon-button clear-input"
+              aria-label="Clear search input"
+              onClick={() => {
+                setInput("");
+                ref.current?.focus();
+              }}
+            >
+              <X size={17} />
+            </button>
+          )}
+          <button type="submit" className="button button-primary submit-search">
+            Search
+          </button>
+        </div>
+        {expanded && (
+          <ul className="autocomplete" role="listbox" id={id} aria-label="Search suggestions">
+            {matches.map((item, index) => {
+              const start = item.toLowerCase().indexOf(normalized);
+              return (
+                <li
+                  key={item}
+                  id={`${id}-${index}`}
+                  role="option"
+                  aria-selected={index === active}
+                  className={index === active ? "suggestion-active" : ""}
+                  onPointerMove={() => setActive(index)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => submit(item)}
+                >
+                  <Search size={16} />
+                  <span>
+                    {item.slice(0, start)}
+                    <strong>{item.slice(start, start + normalized.length)}</strong>
+                    {item.slice(start + normalized.length)}
+                  </span>
+                  {index === active && <kbd aria-hidden="true">↵</kbd>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      <div className="search-options">
+        {!compact && (
+          <span className="shortcut">
+            <kbd>/</kbd> <span>to focus search</span>
+          </span>
+        )}
+        <SemanticToggle checked={semantic} onChange={onSemanticChange} />
+      </div>
+    </form>
+  );
+}
+
+export function Highlight({ text, query }: { text: string; query: string }) {
+  const words = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
+    .filter((word) => word.length > 2)
+    .sort((a, b) => b.length - a.length);
+  if (!words.length) return <>{text}</>;
+  const terms = new RegExp(`(\\b(?:${words.join("|")})s?\\b)`, "giu");
+  return (
+    <>
+      {text.split(terms).map((part, index) => (index % 2 ? <mark key={index}>{part}</mark> : part))}
+    </>
+  );
+}
+
+export function CategoryBadge({ category }: { category: Category }) {
+  const Icon = categoryIcons[category];
+  return (
+    <span className="badge badge-category">
+      <Icon size={13} />
+      {category}
+    </span>
+  );
+}
+
+export function EmptyState({
+  icon,
+  title,
+  description,
+  children,
+}: {
+  icon: ReactNode;
+  title: string;
+  description: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="empty-state">
+      <span className="empty-icon">{icon}</span>
+      <h2>{title}</h2>
+      <p>{description}</p>
+      {children && <div className="empty-actions">{children}</div>}
+    </div>
+  );
+}
+
+export function FilterGroup({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className="filter-group" open>
+      <summary>
+        {title}
+        <ChevronDown size={16} />
+      </summary>
+      <div className="filter-fields">{children}</div>
+    </details>
+  );
+}
+
+export function Toast({
+  title,
+  query,
+  onClose,
+}: {
+  title: string;
+  query: string;
+  onClose: () => void;
+}) {
+  return (
+    <aside className="toast" aria-label="Indexing notification">
+      <span className="toast-icon">
+        <Check size={19} />
+      </span>
+      <div>
+        <strong role="status">{title}</strong>
+        <Link to={searchLink(query)} onClick={onClose}>
+          Search for it <span aria-hidden="true">→</span>
+        </Link>
+      </div>
+      <button
+        type="button"
+        className="icon-button"
+        onClick={onClose}
+        aria-label="Dismiss notification"
+      >
+        <X size={16} />
+      </button>
+    </aside>
+  );
+}
