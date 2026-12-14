@@ -276,7 +276,6 @@
   background: var(--teal-dot);
 }
 .hero h1 {
-  margin-top: 19px;
   font-size: clamp(59px, 7vw, 86px);
   line-height: 1.05;
   letter-spacing: -0.077em;
@@ -1644,9 +1643,6 @@ mark {
   }
   .hero-decor {
     display: none;
-  }
-  .hero h1 {
-    margin-top: 16px;
   }
   .hero-tagline {
     margin-top: 12px;

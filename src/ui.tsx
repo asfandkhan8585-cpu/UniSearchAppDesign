@@ -60,9 +60,11 @@ export function Brand({ small = false }: { small?: boolean }) {
 export function SemanticToggle({
   checked,
   onChange,
+  showInfo = true,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
+  showInfo?: boolean;
 }) {
   const id = useId();
   return (
@@ -80,19 +82,25 @@ export function SemanticToggle({
         </span>
         Semantic search
       </button>
-      <span className="tooltip-anchor">
-        <button
-          type="button"
-          aria-label="About semantic search"
-          aria-describedby={id}
-          className="info-button"
-        >
-          <Info size={15} />
-        </button>
-        <span className="tooltip" role="tooltip" id={id}>
+      {showInfo ? (
+        <span className="tooltip-anchor">
+          <button
+            type="button"
+            aria-label="About semantic search"
+            aria-describedby={id}
+            className="info-button"
+          >
+            <Info size={15} />
+          </button>
+          <span className="tooltip" role="tooltip" id={id}>
+            Finds results with similar meaning, not just exact words
+          </span>
+        </span>
+      ) : (
+        <span className="sr-only" id={id}>
           Finds results with similar meaning, not just exact words
         </span>
-      </span>
+      )}
     </div>
   );
 }
@@ -103,12 +111,14 @@ export function SearchBar({
   compact = false,
   semantic,
   onSemanticChange,
+  showInfo = true,
 }: {
   initial?: string;
   category?: string;
   compact?: boolean;
   semantic: boolean;
   onSemanticChange: (checked: boolean) => void;
+  showInfo?: boolean;
 }) {
   const [input, setInput] = useState(initial);
   const [open, setOpen] = useState(false);
@@ -273,7 +283,7 @@ export function SearchBar({
             <kbd>/</kbd> <span>to focus search</span>
           </span>
         )}
-        <SemanticToggle checked={semantic} onChange={onSemanticChange} />
+        <SemanticToggle checked={semantic} onChange={onSemanticChange} showInfo={showInfo} />
       </div>
     </form>
   );

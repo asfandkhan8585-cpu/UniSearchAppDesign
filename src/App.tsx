@@ -97,9 +97,6 @@ function AppShell() {
               <span>University search project</span>
             </div>
             <div className="footer-links">
-              <span className="footer-status">
-                <span className="status-dot" /> Demo index
-              </span>
               <Link to="/about">
                 About this project <ArrowUpRight size={14} />
               </Link>

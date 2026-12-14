@@ -113,16 +113,10 @@ export function HomePage() {
       <section className="hero" aria-labelledby="hero-title">
         <HeroDecor />
         <div className="hero-inner">
-          <div className="eyebrow hero-eyebrow">
-            <span className="status-dot" /> University knowledge index
-          </div>
           <h1 id="hero-title">
             Uni<span>Search</span>
           </h1>
-          <p className="hero-tagline">
-            Search across <strong>45,000+</strong> university documents
-          </p>
-          <SearchBar semantic={semantic} onSemanticChange={setSemantic} />
+          <SearchBar semantic={semantic} onSemanticChange={setSemantic} showInfo={false} />
           <div className="explore">
             <span>Explore:</span>
             {homeCategories.map((category) => {
