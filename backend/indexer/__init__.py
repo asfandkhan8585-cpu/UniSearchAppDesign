@@ -10,4 +10,7 @@ forward_index  document -> words (with per-field counts and position)
 inverted_index word -> documents (built from the forward index, memory-bounded)
 build_index    command line entry point that runs the whole pipeline
 lookup         small command line tool to inspect the generated index files
+barrels        inverted index split into small files loaded on demand (Stage 3)
+search         ranked query engine and runtime document uploads
+server         JSON HTTP API used by the web app
 """

@@ -93,7 +93,7 @@ python -m unittest discover -s tests -v
 Expected result:
 
 ```text
-Ran 31 tests
+Ran 43 tests
 OK
 ```
 
