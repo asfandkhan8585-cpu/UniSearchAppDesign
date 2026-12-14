@@ -9,11 +9,13 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from indexer import config
 from indexer.build_index import build
 from indexer.search import SearchEngine, stem, subject_of
 from indexer.server import make_server
@@ -169,6 +171,59 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(res["results"][0]["doc"]["id"], body["documents"][0]["id"])
         _, stats = self.call("/api/stats")
         self.assertEqual(stats["added"], 1)
+
+
+
+class GloveSemanticTests(unittest.TestCase):
+    """A tiny corpus and a hand-written 3-dimensional "GloVe" file."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        d = cls._tmp.name
+        records = [
+            {"id": "uk", "title": "Tumour detection", "abstract": "We detect a tumour in scans."},
+            {"id": "us", "title": "Tumor detection", "abstract": "We detect a tumor in scans."},
+            {"id": "piano", "title": "Piano detection", "abstract": "We detect a piano in scans."},
+        ]
+        with open(os.path.join(d, "in.jsonl"), "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(r) + "\n" for r in records)
+        cls.glove = os.path.join(d, "glove.txt")
+        with open(cls.glove, "w", encoding="utf-8") as f:
+            f.write("tumour 1 0 0\ntumor 0.95 0.1 0\npiano 0 0 1\ndetection 0 1 0\n")
+        cls.out = os.path.join(d, "idx")
+        # the tiny corpus would fail the real document-frequency limits
+        with mock.patch.object(config, "SEMANTIC_MIN_DF", 1), \
+                mock.patch.object(config, "SEMANTIC_MAX_DF_RATIO", 1.0):
+            build(os.path.join(d, "in.jsonl"), cls.out, glove_path=cls.glove)
+        cls.engine = SearchEngine(cls.out)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.engine.close()
+        cls._tmp.cleanup()
+
+    def ids(self, result):
+        return [r["doc"]["title"] for r in result["results"]]
+
+    def test_related_word_counts_as_the_query_word(self):
+        self.assertEqual(self.ids(self.engine.search("tumour detection")), ["Tumour detection"])
+        semantic = self.engine.search("tumour detection", semantic=True)
+        self.assertIn("tumor", semantic["terms"])
+        self.assertNotIn("piano", semantic["terms"])
+        self.assertEqual(self.ids(semantic), ["Tumour detection", "Tumor detection"])
+
+    def test_rebuild_without_glove_removes_vectors(self):
+        out = os.path.join(self._tmp.name, "plain")
+        build(os.path.join(self._tmp.name, "in.jsonl"), out, glove_path=self.glove)
+        build(os.path.join(self._tmp.name, "in.jsonl"), out)
+        self.assertFalse(os.path.exists(os.path.join(out, config.SEMANTIC_VECTORS_FILE)))
+        engine = SearchEngine(out)
+        try:
+            self.assertIsNone(engine.vectors)
+            self.assertEqual(engine.search("tumour", semantic=True)["total"], 1)   # word forms only
+        finally:
+            engine.close()
 
 
 if __name__ == "__main__":
