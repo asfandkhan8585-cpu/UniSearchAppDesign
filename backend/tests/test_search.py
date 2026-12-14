@@ -1,0 +1,164 @@
+"""Tests for the query engine and the HTTP API.  Run from backend/:
+    python -m unittest discover -s tests -v
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from indexer.build_index import build
+from indexer.search import SearchEngine, stem, subject_of
+from indexer.server import make_server
+from indexer.tokenizer import tokenize
+
+SAMPLE = os.path.join(os.path.dirname(__file__), "..", "data", "sample_arxiv.jsonl")
+NEW_DOC = {"title": "Quokka habitat survey", "content": "Field notes on quokka populations.",
+           "category": "Biology", "date": "2026-01-02", "department": "Zoology"}
+
+
+class SearchEngineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.base = os.path.join(cls._tmp.name, "base")
+        build(SAMPLE, cls.base, barrel_bytes=20_000)
+        cls.engine = SearchEngine(cls.base)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.engine.close()
+        cls._tmp.cleanup()
+
+    def words_of(self, doc):
+        return set(tokenize(f"{doc['title']} {doc['authors']} {doc['content']}"))
+
+    def test_and_query_returns_only_documents_with_every_word(self):
+        res = self.engine.search("voting election preference")
+        self.assertGreater(res["total"], 0)
+        self.assertFalse(res["partial"])
+        for hit in res["results"]:
+            self.assertTrue({"voting", "election", "preference"} <= self.words_of(hit["doc"]))
+        scores = [h["score"] for h in res["results"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertEqual(scores[0], 100)
+
+    def test_falls_back_to_any_word_when_no_document_has_all(self):
+        res = self.engine.search("coisotropic voting")
+        self.assertTrue(res["partial"])
+        self.assertGreater(res["total"], 0)
+
+    def test_unknown_and_empty_queries(self):
+        self.assertEqual(self.engine.search("zzqxw")["total"], 0)
+        browse = self.engine.search("")
+        self.assertEqual(browse["total"], self.engine.size)
+        dates = [h["doc"]["date"] for h in browse["results"]]
+        self.assertEqual(dates, sorted(dates, reverse=True))
+
+    def test_filters_facets_and_paging(self):
+        res = self.engine.search("", category="Mathematics", page=2)
+        self.assertEqual(res["total"], res["facets"]["Mathematics"])
+        self.assertEqual(res["page"], 2)
+        self.assertTrue(all(h["doc"]["category"] == "Mathematics" for h in res["results"]))
+        last = self.engine.search("", page=10**6)                # out of range -> last page
+        self.assertEqual(last["page"], last["pages"])
+        dated = self.engine.search("", date_from="2015-01-01", date_to="2016-12-31")
+        self.assertTrue(all("2015" <= h["doc"]["date"][:4] <= "2016" for h in dated["results"]))
+        self.assertEqual(self.engine.search("", date_from="not-a-date")["total"], self.engine.size)
+
+    def test_semantic_mode_adds_word_forms(self):
+        self.assertEqual(stem("networks"), stem("network"))
+        plain = self.engine.search("preference")
+        semantic = self.engine.search("preference", semantic=True)
+        self.assertIn("preferences", semantic["terms"])
+        self.assertGreaterEqual(semantic["total"], plain["total"])
+
+    def test_suggestions_complete_the_last_word(self):
+        suggestions = self.engine.suggest("social vot")
+        self.assertIn("social voting", suggestions)
+        self.assertEqual(self.engine.suggest("social "), [])
+
+    def test_subject_mapping(self):
+        self.assertEqual(subject_of("cs.GT econ.TH"), "Computer Science")
+        self.assertEqual(subject_of("hep-th"), "Physics")
+
+    def test_added_documents_are_searchable_and_survive_a_restart(self):
+        folder = os.path.join(self._tmp.name, "uploads")
+        shutil.copytree(self.base, folder)
+        engine = SearchEngine(folder)
+        added = engine.add([NEW_DOC])
+        self.assertEqual(added[0]["id"], str(engine.size - 1))
+        self.assertEqual(engine.search("quokka")["results"][0]["doc"]["title"], NEW_DOC["title"])
+        engine.close()
+        reopened = SearchEngine(folder)
+        self.assertEqual(reopened.search("quokka habitat")["total"], 1)
+        self.assertEqual(reopened.document(engine.size - 1)["department"], "Zoology")
+        reopened.close()
+
+    def test_invalid_uploads_are_rejected_without_storing_anything(self):
+        size = self.engine.size
+        for bad in ([], [{"title": "x"}], [dict(NEW_DOC, category="Poetry")],
+                    [dict(NEW_DOC, date="2026-02-30")], [NEW_DOC, "oops"]):
+            with self.assertRaises(ValueError):
+                self.engine.add(bad)
+        self.assertEqual(self.engine.size, size)
+
+
+class ApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        build(SAMPLE, cls._tmp.name)
+        cls.server = make_server(cls._tmp.name, port=0)          # any free port
+        cls.url = "http://127.0.0.1:%d" % cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.server.RequestHandlerClass.engine.close()
+        cls._tmp.cleanup()
+
+    def call(self, path, body=None):
+        data = None if body is None else body.encode() if isinstance(body, str) else json.dumps(body).encode()
+        try:
+            with urlopen(Request(self.url + path, data=data, method="POST" if data else "GET")) as r:
+                return r.status, json.loads(r.read())
+        except HTTPError as err:
+            return err.code, json.loads(err.read())
+
+    def test_search_and_document_round_trip(self):
+        status, res = self.call("/api/search?q=voting+election&sort=newest&page=abc")
+        self.assertEqual(status, 200)
+        doc_id = res["results"][0]["doc"]["id"]
+        status, doc = self.call("/api/documents/" + doc_id)
+        self.assertEqual((status, doc["id"]), (200, doc_id))
+
+    def test_errors_are_json(self):
+        self.assertEqual(self.call("/api/documents/999999")[0], 404)
+        self.assertEqual(self.call("/api/documents/abc")[0], 404)
+        self.assertEqual(self.call("/api/nope")[0], 404)
+        status, body = self.call("/api/documents", "{not json")
+        self.assertEqual(status, 400)
+        self.assertIn("not valid JSON", body["error"])
+
+    def test_upload_then_find(self):
+        status, body = self.call("/api/documents", dict(NEW_DOC, title="Wombat burrow census",
+                                                       content="Counting wombat burrows."))
+        self.assertEqual(status, 201)
+        _, res = self.call("/api/search?q=wombat")
+        self.assertEqual(res["results"][0]["doc"]["id"], body["documents"][0]["id"])
+        _, stats = self.call("/api/stats")
+        self.assertEqual(stats["added"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
