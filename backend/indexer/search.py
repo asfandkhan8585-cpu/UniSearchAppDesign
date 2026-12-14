@@ -12,7 +12,11 @@ Matching: a document must contain every query word (AND). If no document does, a
 word is accepted (OR) and the result is flagged ``partial`` so the UI can say so.
 
 Semantic mode also matches other forms of each query word that exist in the
-lexicon ("network" -> "networks", "networking"), scored at ``VARIANT_WEIGHT``.
+lexicon ("network" -> "networks", "networking"), scored at ``VARIANT_WEIGHT``, and,
+when the index has GloVe vectors (``build_index --glove``), the words closest in
+meaning to the whole query ("tumour detection" -> "tumor", "malignant"), scored at
+``SEMANTIC_WEIGHT * similarity``.  Each related word joins the query word it is most
+similar to, so a document using it counts as containing that query word.
 
 Documents added at runtime are appended to ``added_documents.jsonl`` in the index
 folder and re-indexed in memory on start-up, so they survive a restart without
@@ -32,6 +36,7 @@ from datetime import date
 from . import config
 from .barrels import BarrelReader
 from .corpus import DocStoreReader, Document, clean_text, date_ordinal
+from .embeddings import WordVectors, _dot
 from .forward_index import analyze_document
 from .inverted_index import InvertedIndexReader
 from .lexicon import Lexicon
@@ -116,6 +121,8 @@ class SearchEngine:
         self._added_postings = {}                # word_id -> postings of uploaded docs only
         self._sorted_words = None                # built lazily for suggestions
         self._stems = None                       # built lazily for semantic search
+        vectors_path = path(config.SEMANTIC_VECTORS_FILE)
+        self.vectors = WordVectors(index_dir) if os.path.exists(vectors_path) else None
 
         # One pass over docs.jsonl keeps the few fields needed for filtering and ranking in RAM,
         # so a query only reads the full records of the 10 documents on the page.
@@ -229,6 +236,25 @@ class SearchEngine:
         ids = self._stems.get(stem(word), [])
         return [self.lexicon.id_to_word[i] for i in ids if self.lexicon.id_to_word[i] != word][:MAX_VARIANTS]
 
+    def _related(self, words: list) -> dict:
+        """{query word: [(related word, weight)]} for semantic mode: other forms of the word,
+        then GloVe words close to the whole query, each given to its most similar query word."""
+        related = {w: [(v, VARIANT_WEIGHT) for v in self._variants(w) if v not in words] for w in words}
+        if self.vectors is not None:
+            vec = self.vectors
+            own = {w: vec.rows[vec.row_of[i]] for w in words
+                   for i in [self.lexicon.get(w)] if i in vec.row_of}
+            seen = set(words) | {v for forms in related.values() for v, _ in forms}
+            ids = [self.lexicon.get(w) for w in own]
+            for wid, sim in (vec.neighbours(ids, config.SEMANTIC_NEIGHBOURS, config.SEMANTIC_MIN_SIM) if own else []):
+                word = self.lexicon.id_to_word[wid]
+                if word not in seen:
+                    row = vec.rows[vec.row_of[wid]]
+                    anchor = max(own, key=lambda w: _dot(own[w], row))
+                    related[anchor].append((word, config.SEMANTIC_WEIGHT * sim))
+                    seen.add(word)
+        return related
+
     def _rank(self, words: list, semantic: bool):
         """Return ([(doc_id, score)] best first, related terms used, partial flag)."""
         n_docs = self.size
@@ -236,12 +262,11 @@ class SearchEngine:
         oldest = min((o for o in self._ord if o), default=0)    # 0 means "undated"
         span = max(1, max(self._ord) - oldest)
         groups, related = [], []                  # one group per query word: [(postings, weight)]
+        expansions = self._related(words) if semantic else {}
         for word in words:
-            forms = [(word, 1.0)]
-            if semantic:
-                extra = self._variants(word)
-                related += [v for v in extra if v not in words and v not in related]
-                forms += [(v, VARIANT_WEIGHT) for v in extra]
+            extra = expansions.get(word, [])
+            related += [v for v, _ in extra]
+            forms = [(word, 1.0)] + extra
             group = []
             for form, weight in forms:
                 wid = self.lexicon.get(form)
@@ -268,7 +293,7 @@ class SearchEngine:
                         scores[doc_id] += s * EARLY_BONUS if 0 <= pos < EARLY_POSITION else s
         ranked = sorted(((d, s * (1 + RECENCY_BONUS * max(0, self._ord[d] - oldest) / span))
                          for d, s in scores.items()), key=lambda x: (-x[1], x[0]))
-        return ranked, related[:6], partial
+        return ranked, related[:10], partial
 
     def search(self, query: str = "", semantic: bool = False, category: str = "", department: str = "",
                date_from: str = "", date_to: str = "", sort: str = "", page: int = 1) -> dict:
