@@ -35,3 +35,13 @@ BARREL_TARGET_BYTES = 8 * 1024 * 1024        # a barrel is closed once it reache
 MAX_OPEN_BARRELS = 8                         # at most this many barrels are kept loaded (LRU)
 DEFAULT_MAX_CACHED_POSTINGS = 100_000       # total postings kept in the word cache
 BARRELS_FORMAT_VERSION = 1
+
+# --------------------------------------------------------------- semantic search
+SEMANTIC_VOCAB_FILE = "semantic_vocab.bin"       # uint32 word id of each stored vector
+SEMANTIC_VECTORS_FILE = "semantic_vectors.bin"   # float32 unit vectors, one row per stored word
+GLOVE_MEMBER = "glove.6B.100d.txt"               # file read from glove.6B.zip
+SEMANTIC_MIN_DF = 3              # rarer words are mostly typos / LaTeX debris: no vector
+SEMANTIC_MAX_DF_RATIO = 0.2      # words in more than 20% of documents (the, we, ...) get no vector
+SEMANTIC_NEIGHBOURS = 8          # related words added per query
+SEMANTIC_MIN_SIM = 0.6           # cosine similarity a related word needs to be added
+SEMANTIC_WEIGHT = 0.5            # a related word counts this much (times its similarity)
