@@ -1,5 +1,5 @@
 import { ArrowUpRight, CircleAlert, Moon, Sun } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   createBrowserRouter,
   Link,
@@ -11,14 +11,15 @@ import {
 } from "react-router";
 import { AboutPage, AddContentPage } from "./content-pages";
 import { DocumentPage, HomePage, ResultsPage } from "./search-pages";
-import { sampleDocuments, starterHistory } from "./search-data";
-import type { UniversityDocument } from "./search-data";
+import { api } from "./api";
+import type { Stats } from "./api";
 import { Brand, EmptyState, WorkspaceContext } from "./ui";
 
 function AppShell() {
   const [dark, setDark] = useState(false);
-  const [documents, setDocuments] = useState(sampleDocuments);
-  const [recent, setRecent] = useState(starterHistory);
+  // Index statistics (document count, categories) always come from the backend.
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [recent, setRecent] = useState<string[]>([]);
   const [semantic, setSemantic] = useState(false);
   const location = useLocation();
   const inSearch =
@@ -30,20 +31,21 @@ function AppShell() {
     );
   }
 
-  function indexDocuments(next: UniversityDocument[]) {
-    setDocuments((previous) => [...next, ...previous]);
-  }
+  const refreshStats = useCallback(() => {
+    api.stats().then(setStats, () => setStats(null));
+  }, []);
+  useEffect(refreshStats, [refreshStats]);
 
   return (
     <WorkspaceContext.Provider
       value={{
-        documents,
+        stats,
+        refreshStats,
         recent,
         clearRecent: () => setRecent([]),
         remember,
         semantic,
         setSemantic,
-        indexDocuments,
       }}
     >
       <div className="app-shell" data-theme={dark ? "dark" : "light"}>

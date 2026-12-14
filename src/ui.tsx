@@ -1,39 +1,47 @@
 import {
-  Award,
+  Atom,
   BookOpen,
+  ChartColumn,
   Check,
   ChevronDown,
-  FlaskConical,
+  Cog,
+  Coins,
+  Cpu,
+  Dna,
   GraduationCap,
   Info,
-  Newspaper,
+  Landmark,
   Search,
-  Users,
+  Sigma,
   X,
 } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
-import { searchLink, suggestions } from "./search-data";
-import type { Category, UniversityDocument } from "./search-data";
+import { api, searchLink } from "./api";
+import type { Stats } from "./api";
 
-export const categoryIcons = {
-  Research: FlaskConical,
-  Courses: BookOpen,
-  Admissions: GraduationCap,
-  Faculty: Users,
-  Scholarships: Award,
-  News: Newspaper,
+// Icons for the subject categories the backend reports; unknown ones fall back to a book.
+const icons: Record<string, typeof BookOpen> = {
+  "Computer Science": Cpu,
+  Mathematics: Sigma,
+  Physics: Atom,
+  Statistics: ChartColumn,
+  Engineering: Cog,
+  Economics: Landmark,
+  Biology: Dna,
+  Finance: Coins,
 };
+export const categoryIcon = (category: string) => icons[category] ?? BookOpen;
 
 type Workspace = {
-  documents: UniversityDocument[];
+  stats: Stats | null; // null while loading or when the backend is down
+  refreshStats: () => void;
   recent: string[];
   clearRecent: () => void;
   remember: (query: string) => void;
   semantic: boolean;
   setSemantic: (value: boolean) => void;
-  indexDocuments: (documents: UniversityDocument[]) => void;
 };
 
 export const WorkspaceContext = createContext<Workspace | null>(null);
@@ -127,9 +135,10 @@ export function SearchBar({
   const id = useId();
   const navigate = useNavigate();
   const { recent, remember } = useWorkspace();
+  const [suggestions, setSuggestions] = useState<string[]>([]);
   const normalized = input.trim().toLowerCase();
   const matches = normalized
-    ? [...new Set([...suggestions, ...recent])]
+    ? [...new Set([...recent, ...suggestions])]
         .filter(
           (item) => item.toLowerCase() !== normalized && item.toLowerCase().includes(normalized),
         )
@@ -141,6 +150,22 @@ export function SearchBar({
         .slice(0, 5)
     : [];
   const expanded = open && matches.length > 0;
+
+  // Ask the backend for word completions, at most once per 150 ms of typing.
+  useEffect(() => {
+    if (!open || !input.trim()) return setSuggestions([]);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      api.suggest(input, controller.signal).then(
+        (body) => setSuggestions(body.suggestions),
+        () => setSuggestions([]),
+      );
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [input, open]);
 
   useEffect(() => {
     function focusSearch(event: globalThis.KeyboardEvent) {
@@ -208,7 +233,7 @@ export function SearchBar({
             ref={ref}
             type="text"
             role="combobox"
-            aria-label="Search university documents"
+            aria-label="Search documents"
             aria-autocomplete="list"
             aria-expanded={expanded}
             aria-controls={expanded ? id : undefined}
@@ -228,8 +253,8 @@ export function SearchBar({
             }}
             placeholder={
               compact
-                ? "Search university documents…"
-                : "Search courses, papers, faculty, and more…"
+                ? "Search documents…"
+                : "Search papers, topics, authors, and more…"
             }
           />
           {input && (
@@ -302,8 +327,8 @@ export function Highlight({ text, query }: { text: string; query: string }) {
   );
 }
 
-export function CategoryBadge({ category }: { category: Category }) {
-  const Icon = categoryIcons[category];
+export function CategoryBadge({ category }: { category: string }) {
+  const Icon = categoryIcon(category);
   return (
     <span className="badge badge-category">
       <Icon size={13} />

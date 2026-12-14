@@ -14,21 +14,19 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
-import { categories, formatDate, rankDocuments, searchLink } from "./search-data";
-import type { Category, UniversityDocument } from "./search-data";
+import { api, formatDate, searchLink } from "./api";
+import type { SearchResponse, UniversityDocument } from "./api";
 import {
   CategoryBadge,
-  categoryIcons,
+  categoryIcon,
   EmptyState,
   FilterGroup,
   Highlight,
   SearchBar,
   useWorkspace,
 } from "./ui";
-
-const homeCategories: Category[] = ["Research", "Courses", "Admissions", "Faculty"];
 
 function HeroDecor() {
   return (
@@ -107,7 +105,12 @@ function HeroDecor() {
 }
 
 export function HomePage() {
-  const { recent, clearRecent, semantic, setSemantic, remember } = useWorkspace();
+  const { stats, recent, clearRecent, semantic, setSemantic, remember } = useWorkspace();
+  // The four largest categories in the index become the "Explore" shortcuts.
+  const homeCategories = Object.entries(stats?.category_counts ?? {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([name]) => name);
   return (
     <main id="main" className="home-page">
       <section className="hero" aria-labelledby="hero-title">
@@ -120,7 +123,7 @@ export function HomePage() {
           <div className="explore">
             <span>Explore:</span>
             {homeCategories.map((category) => {
-              const Icon = categoryIcons[category];
+              const Icon = categoryIcon(category);
               return (
                 <Link
                   key={category}
@@ -306,7 +309,7 @@ function Pagination({
 }
 
 export function ResultsPage() {
-  const { documents, setSemantic } = useWorkspace();
+  const { stats, setSemantic } = useWorkspace();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const query = params.get("q")?.trim() ?? "";
@@ -316,26 +319,27 @@ export function ResultsPage() {
   const sort = params.get("sort") ?? "";
   const from = params.get("from") ?? "";
   const to = params.get("to") ?? "";
-  const requestedPage = Math.max(1, Number.parseInt(params.get("page") ?? "1", 10) || 1);
-  const [readyFor, setReadyFor] = useState("");
   const [showFilters, setShowFilters] = useState(false);
-  const signature = JSON.stringify([query, semantic]);
-  const loading = readyFor !== signature;
-  const result = useMemo(() => {
-    try {
-      return rankDocuments(documents, query, semantic);
-    } catch {
-      return null;
-    }
-  }, [documents, query, semantic]);
-  const departments = useMemo(
-    () => [...new Set(documents.map((doc) => doc.department))].sort(),
-    [documents],
-  );
+  // The URL is the single source of truth: every change to it runs one backend query.
+  const signature = params.toString();
+  const [response, setResponse] = useState<{
+    for: string;
+    result: SearchResponse | null;
+    error: string;
+  }>({ for: "", result: null, error: "" });
+  const loading = response.for !== signature;
+  const { result, error } = response;
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setReadyFor(signature), 200);
-    return () => window.clearTimeout(timer);
+    const controller = new AbortController(); // a newer query cancels the older one
+    api.search(new URLSearchParams(signature), controller.signal).then(
+      (body) => setResponse({ for: signature, result: body, error: "" }),
+      (err: Error) => {
+        if (!controller.signal.aborted)
+          setResponse({ for: signature, result: null, error: err.message });
+      },
+    );
+    return () => controller.abort();
   }, [signature]);
 
   function update(name: string, value: string) {
@@ -358,19 +362,10 @@ export function ResultsPage() {
   }
 
   const dateInvalid = Boolean(from && to && from > to);
-  const baseResults = (result?.ranked ?? []).filter(
-    ({ doc }) =>
-      (!department || doc.department === department) &&
-      (!from || doc.date >= from) &&
-      (!to || (doc.date && doc.date <= to)),
-  );
-  const hits = baseResults.filter(({ doc }) => !category || doc.category === category);
-  if (sort === "newest") hits.sort((a, b) => b.doc.date.localeCompare(a.doc.date));
-  if (sort === "score")
-    hits.sort((a, b) => b.score - a.score || a.doc.title.localeCompare(b.doc.title));
-  const pages = Math.ceil(hits.length / 10);
-  const page = Math.min(requestedPage, Math.max(1, pages));
   const filtersActive = Boolean(category || department || from || to || sort);
+  const categories = stats?.categories ?? Object.keys(result?.facets ?? {});
+  // Keep the chosen department selectable even if the current results no longer contain it.
+  const departments = [...new Set([...(result?.departments ?? []), ...(department ? [department] : [])])];
 
   return (
     <main id="main" className="results-page">
@@ -389,7 +384,7 @@ export function ResultsPage() {
       <div className="content-width results-main">
         <div className="results-heading">
           <div className="eyebrow results-eyebrow">
-            <Database size={14} /> University Open Index
+            <Database size={14} /> arXiv research index
           </div>
           <h1>{query ? "Search results" : category || "Browse documents"}</h1>
           <p className="stats" role="status">
@@ -399,8 +394,8 @@ export function ResultsPage() {
               "Search unavailable"
             ) : (
               <>
-                About <strong>{hits.length.toLocaleString()}</strong>{" "}
-                {hits.length === 1 ? "result" : "results"}{" "}
+                About <strong>{result.total.toLocaleString()}</strong>{" "}
+                {result.total === 1 ? "result" : "results"}{" "}
                 <span>({result.elapsed < 0.01 ? "<0.01" : result.elapsed.toFixed(2)} seconds)</span>
                 {query && (
                   <>
@@ -408,6 +403,7 @@ export function ResultsPage() {
                     for <strong className="stats-query">“{query}”</strong>
                   </>
                 )}
+                {result.partial && <span> · no document has every word, showing partial matches</span>}
               </>
             )}
           </p>
@@ -461,9 +457,7 @@ export function ResultsPage() {
                   />
                   <span>{value || "All categories"}</span>
                   <span className="filter-count">
-                    {value
-                      ? baseResults.filter(({ doc }) => doc.category === value).length
-                      : baseResults.length}
+                    {result ? (value ? (result.facets[value] ?? 0) : result.base_total) : "–"}
                   </span>
                 </label>
               ))}
@@ -477,7 +471,6 @@ export function ResultsPage() {
               >
                 <option value="">Relevance</option>
                 <option value="newest">Newest</option>
-                <option value="score">Score</option>
               </select>
             </FilterGroup>
             <FilterGroup title="Date range">
@@ -507,14 +500,14 @@ export function ResultsPage() {
                 </p>
               )}
             </FilterGroup>
-            <FilterGroup title="Department">
+            <FilterGroup title="Subcategory">
               <select
                 className="control"
-                aria-label="Department"
+                aria-label="Subcategory"
                 value={department}
                 onChange={(event) => update("department", event.target.value)}
               >
-                <option value="">All departments</option>
+                <option value="">All subcategories</option>
                 {departments.map((value) => (
                   <option key={value}>{value}</option>
                 ))}
@@ -528,13 +521,13 @@ export function ResultsPage() {
               <EmptyState
                 icon={<CircleAlert size={26} />}
                 title="Search couldn’t finish"
-                description="Something went wrong while reading the index. Try reloading the page."
+                description={error || "Something went wrong while reading the index."}
               >
                 <button className="button button-primary" onClick={() => window.location.reload()}>
                   Try again
                 </button>
               </EmptyState>
-            ) : !hits.length ? (
+            ) : !result.total ? (
               <EmptyState
                 icon={<SearchX size={26} />}
                 title="No results found"
@@ -563,7 +556,7 @@ export function ResultsPage() {
             ) : (
               <>
                 <div className="results-list">
-                  {hits.slice((page - 1) * 10, page * 10).map(({ doc, score }) => (
+                  {result.results.map(({ doc, score }) => (
                     <ResultCard
                       key={doc.id}
                       doc={doc}
@@ -574,8 +567,8 @@ export function ResultsPage() {
                   ))}
                 </div>
                 <Pagination
-                  current={page}
-                  total={pages}
+                  current={result.page}
+                  total={result.pages}
                   go={(value) => {
                     update("page", value === 1 ? "" : String(value));
                     window.scrollTo(0, 0);
@@ -591,23 +584,42 @@ export function ResultsPage() {
 }
 
 export function DocumentPage() {
-  const { documents } = useWorkspace();
-  const { id } = useParams();
+  const { id = "" } = useParams();
   const [params] = useSearchParams();
   const location = useLocation();
   const query = params.get("q") ?? "";
-  const doc = documents.find((item) => item.id === id);
+  // undefined while loading, null when the backend has no such document
+  const [doc, setDoc] = useState<UniversityDocument | null | undefined>(undefined);
+  const [error, setError] = useState("");
   const back =
     typeof location.state?.from === "string" && location.state.from.startsWith("/search")
       ? location.state.from
       : searchLink(query);
+
+  useEffect(() => {
+    let current = true; // ignore a late answer after navigating to another document
+    setDoc(undefined);
+    api.document(id).then(
+      (body) => current && setDoc(body),
+      (err: Error) => {
+        if (!current) return;
+        setDoc(null);
+        setError(err.message);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [id]);
 
   return (
     <main id="main" className="content-width inner-page document-page">
       <Link className="back-link" to={back}>
         <ArrowLeft size={17} /> Back to results
       </Link>
-      {doc ? (
+      {doc === undefined ? (
+        <p role="status">Loading document…</p>
+      ) : doc ? (
         <>
           <div className="page-intro">
             <div className="eyebrow results-eyebrow">
@@ -626,20 +638,34 @@ export function DocumentPage() {
               </dd>
             </div>
             <div>
-              <dt>Published</dt>
+              <dt>Updated</dt>
               <dd>{formatDate(doc.date)}</dd>
             </div>
             <div>
-              <dt>Department</dt>
+              <dt>Subcategory</dt>
               <dd>{doc.department}</dd>
             </div>
             <div>
               <dt>Source</dt>
-              <dd>{doc.source}</dd>
+              <dd>
+                {doc.url ? (
+                  <a href={doc.url} target="_blank" rel="noreferrer">
+                    {doc.source} <ArrowUpRight size={13} />
+                  </a>
+                ) : (
+                  doc.source
+                )}
+              </dd>
             </div>
           </dl>
           <article className="document-body">
-            <h2>Document text</h2>
+            {doc.authors && (
+              <>
+                <h2>Authors</h2>
+                <p>{doc.authors}</p>
+              </>
+            )}
+            <h2>Abstract</h2>
             <p>
               <Highlight query={query} text={doc.content} />
             </p>
@@ -649,7 +675,7 @@ export function DocumentPage() {
         <EmptyState
           icon={<FileText size={25} />}
           title="Document not found"
-          description="It may have been added in a previous session. Search the current index to find available documents."
+          description={error || "Search the index to find available documents."}
         >
           <Link className="button button-primary" to={back}>
             Search documents <ArrowRight size={16} />

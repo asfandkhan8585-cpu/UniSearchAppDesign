@@ -20,15 +20,8 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { Link } from "react-router";
-import {
-  categories,
-  datasetName,
-  sampleDocuments,
-  searchLink,
-  tokenize,
-  validDate,
-} from "./search-data";
-import type { Category, UniversityDocument } from "./search-data";
+import { api, searchLink, validDate } from "./api";
+import type { NewDocument, UniversityDocument } from "./api";
 import { Toast, useWorkspace } from "./ui";
 
 const tabs = [
@@ -40,10 +33,10 @@ type Tab = (typeof tabs)[number]["id"];
 
 const example = {
   title: "Introduction to Data Science",
-  content: "This course introduces statistical computing and data visualization.",
-  category: "Courses",
+  content: "This paper introduces statistical computing and data visualization.",
+  category: "Statistics",
   date: "2026-02-03",
-  department: "Data Science",
+  department: "stat.CO",
 };
 
 const initialFields = {
@@ -172,54 +165,18 @@ function Dropzone({
   );
 }
 
-function makeDocument(fields: Fields): UniversityDocument {
-  const id = crypto.randomUUID();
-  return {
-    id,
-    title: fields.title.trim(),
-    content: fields.content.trim(),
-    category: fields.category as Category,
-    date: fields.date,
-    department: fields.department.trim() || "Unspecified",
-    source: fields.source.trim() || "Session upload",
-    path: `uploads/${id.slice(0, 8)}`,
-  };
-}
-
-function readJson(text: string) {
-  let parsed: unknown;
+// Only the JSON syntax is checked here; the server validates fields and categories.
+function readJson(text: string): unknown {
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
     throw new Error("This file is not valid JSON. Check the example format and try again.");
   }
-  const entries: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
-  if (!entries.length) throw new Error("The JSON file does not contain any documents.");
-  return entries.map((entry, index) => {
-    if (!entry || typeof entry !== "object" || Array.isArray(entry))
-      throw new Error(`Document ${index + 1} must be a JSON object.`);
-    const item = entry as Record<string, unknown>;
-    for (const key of ["title", "content", "category"] as const) {
-      if (typeof item[key] !== "string" || !item[key].trim())
-        throw new Error(`Document ${index + 1} requires a nonempty "${key}" field.`);
-    }
-    if (!categories.includes(item.category as Category))
-      throw new Error(`Document ${index + 1} needs a supported category (for example, “Courses”).`);
-    if (item.date !== undefined && (typeof item.date !== "string" || !validDate(item.date)))
-      throw new Error(`Document ${index + 1} needs a valid date in YYYY-MM-DD format.`);
-    return makeDocument({
-      title: item.title as string,
-      content: item.content as string,
-      category: item.category as string,
-      date: (item.date as string | undefined) ?? "",
-      department: typeof item.department === "string" ? item.department : "",
-      source: typeof item.source === "string" ? item.source : "",
-    });
-  });
 }
 
 export function AddContentPage() {
-  const { indexDocuments } = useWorkspace();
+  const { stats, refreshStats } = useWorkspace();
+  const categories = stats?.categories ?? [];
   const [tab, setTab] = useState<Tab>("json");
   const [fields, setFields] = useState(initialFields);
   const [files, setFiles] = useState<{ json: File | null; text: File | null }>({
@@ -230,7 +187,6 @@ export function AddContentPage() {
   const [status, setStatus] = useState<"idle" | "indexing" | "indexed">("idle");
   const [added, setAdded] = useState<UniversityDocument[]>([]);
   const [toast, setToast] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
   const tabId = useId();
   const busy = status === "indexing";
@@ -239,7 +195,6 @@ export function AddContentPage() {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      window.clearTimeout(timer.current);
     };
   }, []);
 
@@ -325,25 +280,22 @@ export function AddContentPage() {
       if (!mounted.current) return;
       if (!content.trim() || content.includes("\0"))
         throw new Error("The file must contain readable text.");
-      const next =
+      const payload: NewDocument[] | unknown =
         tab === "json"
           ? readJson(content)
-          : [makeDocument({ ...fields, content, date: tab === "manual" ? fields.date : "" })];
-      timer.current = window.setTimeout(() => {
-        indexDocuments(next);
-        setAdded(next);
-        setStatus("indexed");
-        setToast(true);
-        setFields(initialFields);
-        setFiles({ json: null, text: null });
-      }, 800);
+          : [{ ...fields, content, date: tab === "manual" ? fields.date : "" }];
+      const { documents } = await api.addDocuments(payload);
+      if (!mounted.current) return;
+      setAdded(documents);
+      setStatus("indexed");
+      setToast(true);
+      setFields(initialFields);
+      setFiles({ json: null, text: null });
+      refreshStats();
     } catch (error) {
       if (!mounted.current) return;
-      setErrors(
-        tab === "manual"
-          ? { submit: "The document could not be indexed. Try again." }
-          : { file: error instanceof Error ? error.message : "The file could not be read." },
-      );
+      const message = error instanceof Error ? error.message : "The document could not be indexed.";
+      setErrors(tab === "manual" ? { submit: message } : { file: message });
       setStatus("idle");
     }
   }
@@ -381,8 +333,7 @@ export function AddContentPage() {
         </div>
         <h1>Add New Content</h1>
         <p>
-          New documents are indexed automatically and appear in this session’s search results within
-          a minute.
+          New documents are indexed by the search server and become searchable immediately.
         </p>
       </div>
       <div className="add-layout">
@@ -433,7 +384,7 @@ export function AddContentPage() {
                   </summary>
                   <p>
                     Upload one document object or an array of objects. Title, content, and category
-                    are required.
+                    are required; the category must be one of: {categories.join(", ")}.
                   </p>
                   <pre>
                     <code>{JSON.stringify(example, null, 2)}</code>
@@ -482,8 +433,8 @@ export function AddContentPage() {
                   </div>
                   {tab === "manual" && (
                     <div className="form-row">
-                      {textField("department", "Department", "e.g. Computer Science")}
-                      {textField("source", "Source", "e.g. Course catalog")}
+                      {textField("department", "Subcategory", "e.g. cs.LG")}
+                      {textField("source", "Source", "e.g. Lab report")}
                     </div>
                   )}
                 </>
@@ -515,8 +466,7 @@ export function AddContentPage() {
             </p>
             <hr />
             <p>
-              This prototype uses a session-only index. Documents you add are not saved when you
-              refresh the app.
+              Uploaded documents are saved by the server and stay searchable after a restart.
             </p>
           </section>
           {status !== "idle" && (
@@ -554,31 +504,31 @@ export function AddContentPage() {
 }
 
 export function AboutPage() {
-  const { documents } = useWorkspace();
-  const lexicon = new Set(documents.flatMap((doc) => tokenize(`${doc.title} ${doc.content}`))).size;
+  const { stats } = useWorkspace();
+  const value = (n?: number) => (stats ? (n ?? 0).toLocaleString() : "–");
   const metrics = [
     {
-      label: "Target dataset size",
-      value: "45,000+",
-      detail: "University documents at full scale",
-      icon: Database,
-    },
-    {
       label: "Indexed documents",
-      value: documents.length.toLocaleString(),
-      detail: `${sampleDocuments.length} sample documents plus session uploads`,
+      value: value(stats?.documents),
+      detail: `${value(stats?.added)} added through this app`,
       icon: Files,
     },
     {
       label: "Words in the lexicon",
-      value: lexicon.toLocaleString(),
-      detail: "Unique terms in titles and document text",
+      value: value(stats?.vocabulary),
+      detail: "Unique terms in titles, authors, abstracts and categories",
       icon: BookOpen,
     },
     {
+      label: "Barrels",
+      value: value(stats?.barrels),
+      detail: "Inverted-index partitions loaded on demand",
+      icon: Database,
+    },
+    {
       label: "Project team",
-      value: "Not yet listed",
-      detail: "Team member names were not supplied",
+      value: "3 members",
+      detail: "Muhammad Hamza, Muhammad Rayyan Bilal, Muhammad Asfand Khan",
       icon: Users,
     },
   ];
@@ -590,9 +540,14 @@ export function AboutPage() {
         </div>
         <h1>About UniSearch</h1>
         <p>
-          A university semester project for exploring academic content and measuring search
-          performance.
+          A CS-250 Data Structures and Algorithms project: a search engine over arXiv research
+          papers, built from scratch in Python.
         </p>
+        {!stats && (
+          <p className="field-error" role="alert">
+            The search server is not reachable, so live statistics are unavailable.
+          </p>
+        )}
       </div>
       <div className="metric-grid">
         {metrics.map(({ label, value, detail, icon: Icon }) => (
@@ -610,18 +565,17 @@ export function AboutPage() {
         <section className="aside-card">
           <h2>Dataset &amp; sources</h2>
           <p>
-            This demo searches <strong>{datasetName}</strong>, a sample collection of course
-            catalogs, research summaries, faculty profiles, admissions guides, scholarships, and
-            campus news. The 45,000+ figure describes the intended corpus, not the current demo
-            index.
+            Documents come from the <strong>Cornell University arXiv metadata</strong> dataset
+            (CC0). Each paper is grouped into a category by its primary arXiv subject.
           </p>
         </section>
         <section className="aside-card">
           <h2>How search works</h2>
           <p>
-            Keyword search ranks matching titles and document text. The semantic toggle expands
-            queries with a small, predefined vocabulary of related terms. Results show the measured
-            time for local query matching and ranking.
+            Queries are tokenized like the documents, looked up in the lexicon and answered from
+            the barrels of the inverted index. Results must contain every query word and are ranked
+            with field-weighted BM25 plus small bonuses for early and recent matches. Semantic
+            search also matches other forms of each word found in the lexicon.
           </p>
         </section>
       </div>
